@@ -12,3 +12,6 @@ App de registro de caja diario para una tienda de alimentación.
 
 ## Uso
 Abrir `index.html` en el navegador.
+
+## Demo (GitHub Pages)
+Fuera de Claude, si el navegador no tiene datos guardados, la app carga `demo/datos-demo.json` (datos ficticios, con las fechas adelantadas hasta hoy) y muestra el aviso "Demo con datos ficticios". El botón "Empezar de cero" lo borra todo. Para probarla en local hace falta un servidor (`python3 -m http.server`), porque con `file://` no se puede leer el JSON.

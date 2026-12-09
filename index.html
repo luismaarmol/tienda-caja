@@ -317,6 +317,11 @@ tbody tr:hover .row-act{opacity:1}
 .toast.on{opacity:1;transform:translateX(-50%)}
 .banner{display:none;padding:12px 16px;border-radius:12px;background:var(--warn-soft);font-size:14px;margin-bottom:16px}
 .banner.on{display:block}
+.banner.demo{display:none;align-items:center;gap:12px;padding:8px 12px;background:var(--surface-2);border:1px solid var(--line);font-size:13px;color:var(--muted)}
+.banner.demo.on{display:flex}
+.banner.demo b{color:var(--text);font-weight:700}
+.banner.demo .demo-txt{flex:1 1 0;min-width:0}
+.banner.demo .btn{flex:none}
 .progress{height:4px;background:var(--line);border-radius:3px;overflow:hidden;margin-top:8px}
 .progress div{height:100%;background:var(--text);width:0;transition:width .2s}
 .lock{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--muted);padding:12px 16px;background:var(--surface-2);border-radius:12px}
@@ -519,6 +524,7 @@ nav.bottom .badge{position:absolute;top:2px;left:calc(50% + 6px);font-size:12px;
 
   <main>
     <div class="mobile-brand"><div class="brand-mark"><img src="logo.png" alt="Tienda de Ejemplo"></div><div><b class="shopName">Tienda de Ejemplo</b><small class="razon">Empresa de Ejemplo S.L.</small></div><span class="spacer"></span><span class="role" id="meRoleM"></span></div>
+    <div class="banner demo" id="demoBanner" role="status"><span class="demo-txt"><b>Demo con datos ficticios</b><span class="hide-sm"> · Todo lo que ves es inventado y se guarda solo en este navegador.</span></span><button class="btn sm" type="button" id="demoReset">Empezar de cero</button></div>
     <div class="banner" id="banner"></div>
 
     <!-- ============ PANEL ============ -->
@@ -1156,8 +1162,10 @@ async function purgeDay(fecha){
   if(mode==='db') await withRetry(()=>db.doc('papelera/'+fecha).delete());
   TRASH.delete(fecha); if(mode!=='db') persistLocal(); renderAll();
 }
-function persistLocal(){ try{ localStorage.setItem(LS,JSON.stringify({d:[...DAYS.values()],t:[...TRASH.values()],c:CFG})); }catch(e){} }
-function loadLocal(){ try{ const o=JSON.parse(localStorage.getItem(LS)||'{}'); (o.d||[]).forEach(x=>{const d=sanitize(x,x.fecha); DAYS.set(d.fecha,d);}); (o.t||[]).forEach(x=>{const d=sanitize(x,x.fecha); TRASH.set(d.fecha,d);}); if(o.c) CFG={...CFG,...o.c}; }catch(e){} }
+function persistLocal(){ try{ localStorage.setItem(LS,JSON.stringify({d:[...DAYS.values()],t:[...TRASH.values()],c:CFG,cl:[...CLOSED.keys()],gc:[...GC.values()].map(c=>({id:c.id,doc:catDoc(c)})),gm:[...GM.entries()],demo:DEMO})); }catch(e){} }
+function loadLocal(){ try{ const o=JSON.parse(localStorage.getItem(LS)||'{}'); (o.d||[]).forEach(x=>{const d=sanitize(x,x.fecha); DAYS.set(d.fecha,d);}); (o.t||[]).forEach(x=>{const d=sanitize(x,x.fecha); TRASH.set(d.fecha,d);}); if(o.c) CFG={...CFG,...o.c};
+  (o.cl||[]).forEach(f=>CLOSED.set(String(f),true)); (o.gc||[]).forEach(c=>{ if(c&&c.id) GC.set(c.id,sanCat(c.doc||{},c.id)); }); (o.gm||[]).forEach(([k,v])=>{ if(isMonth(k)&&v) GM.set(k,v); }); DEMO=!!o.demo; }catch(e){} }
+let DEMO=false;
 
 /* ================= roles ================= */
 function applyRole(){
@@ -1201,10 +1209,12 @@ async function init(){
       db.collection('actividad').orderBy('t','desc').limit(80).onSnapshot(s=>{ ACT=s.docs.filter(d=>d.exists).map(d=>d.data()); renderAdmin(); }, ()=>{});
     }
   } else {
-    mode='local'; isOwner=true; loadLocal(); applyCfg();
+    mode='local'; isOwner=true;
+    let fresh=false; try{ fresh=localStorage.getItem(LS)===null; }catch(e){}
+    loadLocal(); if(fresh) await loadDemoJson(); applyCfg();
     setSync('warn','Modo local');
     $('#banner').innerHTML='Sin conexión con la nube en esta vista: los cambios se guardan solo en este navegador. Abre la app desde claude.ai para ver y guardar los datos de la tienda.';
-    $('#banner').classList.add('on');
+    demoBannerUpdate();
     $('#meName').textContent='Modo local';
   }
   applyRole(); renderAll();
@@ -2272,8 +2282,10 @@ $('#gcAdd').onclick=async()=>{
   const doc={nombre,tipo:gcTipo,importes,desde,hasta:null,orden:GC.size};
   try{ await gWrite('gastosCat/'+id,doc); GC.set(id,sanCat(doc,id)); gCache.clear(); $('#gcName').value=''; $('#gcImp').value=''; closeCat(); toast(`Categoría "${nombre}" creada`); renderAll(); }catch(e){ toast('No se pudo crear la categoría. Revisa la conexión y vuelve a intentarlo.'); }
 };
-async function gWrite(path,data){ if(mode==='db') await withRetry(()=>db.doc(path).set(data)); else { localG.set(path,data); persistLocal(); } }
-async function gDelete(path){ if(mode==='db') await withRetry(()=>db.doc(path).delete()); else { localG.delete(path); persistLocal(); } }
+async function gWrite(path,data){ if(mode==='db') await withRetry(()=>db.doc(path).set(data)); else { localG.set(path,data); localMirror(path,data); persistLocal(); } }
+async function gDelete(path){ if(mode==='db') await withRetry(()=>db.doc(path).delete()); else { localG.delete(path); localMirror(path,null); persistLocal(); } }
+/* Solo modo local: aplica el cambio en memoria antes de guardar en el navegador. */
+function localMirror(path,data){ const [col,id]=path.split('/'); if(col==='gastosCat'){ if(data) GC.set(id,sanCat(data,id)); else GC.delete(id); } else if(col==='gastosMes'){ if(data) GM.set(id,data.valores||{}); else GM.delete(id); } gCache.clear(); }
 const localG=new Map();
 const catDoc=c=>({nombre:c.nombre,tipo:c.tipo,importes:c.importes,desde:c.desde,hasta:c.hasta,orden:c.orden});
 function renderGastos(){
@@ -2608,7 +2620,9 @@ $('#demoLoad').onclick=async()=>{
     progressEnd(); toast(`${pl(D.days.length,'día de ejemplo cargado','días de ejemplo cargados')}`); renderAll();
   }catch(e){ progressEnd(); toast('No se pudieron cargar todos los datos de ejemplo. Revisa la conexión y vuelve a intentarlo.'); }
 };
-$('#wipeAll').onclick=async()=>{
+$('#wipeAll').onclick=()=>wipeAllData();
+$('#demoReset').onclick=()=>wipeAllData();
+async function wipeAllData(){
   if(!isOwner) return;
   if(!await confirmBox('¿Borrar todos los datos?','Se eliminarán para siempre todos los días, compras, gastos fijos, días de cierre, copias de seguridad, actividad, papelera y la configuración de la tienda. No se podrá recuperar.','Borrar todos los datos','',{danger:true})) return;
   try{
@@ -2623,11 +2637,32 @@ $('#wipeAll').onclick=async()=>{
     }
     try{ localStorage.removeItem(LS); }catch(e){}
     DAYS=new Map(); TRASH=new Map(); ACT=[]; CLOSED=new Map(); GC=new Map(); GM=new Map(); BACKUPS=[]; localG.clear();
-    CFG={nombre:'',razon:'',objetivo:null,cerradoSemana:[]}; CAL_DOC=false; gCache.clear();
-    if(mode!=='db') persistLocal();
+    CFG={nombre:'',razon:'',objetivo:null,cerradoSemana:[]}; CAL_DOC=false; gCache.clear(); DEMO=false;
+    if(mode!=='db'){ persistLocal(); demoBannerUpdate(); }
     applyCfg(); progressEnd(); toast('Todos los datos se han borrado'); renderBackups(); renderAll(); loadForm(TODAY());
   }catch(e){ progressEnd(); toast('No se pudieron borrar todos los datos. Revisa la conexión y vuelve a intentarlo.'); }
-};
+}
+
+/* Demo pública (solo modo local, fuera de Claude): carga demo/datos-demo.json la primera vez.
+   Las fechas se desplazan semanas completas para que el último día quede cerca de hoy. */
+async function loadDemoJson(){
+  try{
+    const r=await fetch('demo/datos-demo.json',{cache:'no-cache'}); if(!r.ok) return;
+    const D=await r.json(); if(!D||!Array.isArray(D.days)||!D.generado) return;
+    const wk=Math.max(0,Math.floor((P(TODAY())-P(D.generado))/(7*864e5))), sd=wk*7;
+    const mo=Math.round(sd/30.4375), sf=f=>sd?addDays(f,sd):f, sk=k=>mo?addMonths(k,mo):k;
+    D.days.forEach(x=>{ const f=sf(x.fecha); const d=sanitize({...x,fecha:f,actualizado:f+'T21:30:00.000Z'},f); DAYS.set(f,d); });
+    (D.closed||[]).forEach(f=>CLOSED.set(sf(f),true));
+    (D.cats||[]).forEach(c=>{ const doc={...c.doc,desde:sk(c.doc.desde),hasta:c.doc.hasta?sk(c.doc.hasta):null,importes:(c.doc.importes||[]).map(i=>({...i,desde:sk(i.desde)}))}; GC.set(c.id,sanCat(doc,c.id)); });
+    (D.gm||[]).forEach(g=>{ const k=sk(g.k); if(k<curK()) GM.set(k,g.valores); });
+    if(D.cfg) CFG={...CFG,...D.cfg};
+    DEMO=true; gCache.clear(); persistLocal();
+  }catch(e){}
+}
+function demoBannerUpdate(){
+  $('#demoBanner').classList.toggle('on',DEMO);
+  $('#banner').classList.toggle('on',!DEMO);
+}
 /* ================= DATOS DE EJEMPLO (fin) ================= */
 
 /* ================= arranque ================= */
